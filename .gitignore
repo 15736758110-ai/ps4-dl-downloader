@@ -1,0 +1,19 @@
+# 编译中间产物与成品包（sce_module/*.prx 与 sce_sys/about/right.sprx 为打包资产，保留）
+ps4/ps4/
+ps4/eboot.bin
+ps4/pkg.gp4
+ps4/sce_sys/param.sfo
+ps4/*.pkg
+
+# 历史备份
+**/*.bak
+ps4/src.bak-v38/
+ps4/tools/font-backup/
+
+# 旧图标脚本与杂项残留
+ps4/make_icon.py
+web/h5_mobile.png
+
+# 编辑器 / 系统
+.DS_Store
+*.swp
