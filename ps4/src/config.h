@@ -6,7 +6,7 @@
 
 #define DL_APP_NAME      "PS4 下载器"
 #define DL_APP_NAME_EN   "PS4 Downloader"
-#define DL_VERSION       "2.12"
+#define DL_VERSION       "2.13"
 #define DL_BUILD_LABEL   "正式版"
 #define DL_APP_AUTHOR    "龙先生"
 #define DL_APP_AUTHOR_EN "Long Xiansheng"

@@ -1257,7 +1257,7 @@ void server_start(void)
     scePthreadAttrInit(&attr);
     scePthreadAttrSetdetachstate(&attr, ORBIS_PTHREAD_CREATE_JOINABLE);
     scePthreadAttrSetstacksize(&attr, WORKER_STACK);
-    if (scePthreadCreate(&th, &attr, (void *)server_thread, NULL, "dlserver") != 0)
+    if (scePthreadCreate(&th, &attr, server_thread, NULL, "dlserver") != 0)
         logf("server thread create fail\n");
     scePthreadAttrDestroy(&attr);
 }

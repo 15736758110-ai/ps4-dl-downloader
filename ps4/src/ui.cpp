@@ -65,15 +65,44 @@ static int          g_lang = 0;
 
 static const char *T(const char *zh, const char *en) { return g_lang ? en : zh; }
 
-// 遍历本机网卡，取第一个非回环的局域网 IPv4；优先私有网段（10/172.16-31/192.168）。
-// 枚举失败或拿不到地址时，扫码地址回退 config.h 的默认值。
-static void detect_local_ip(void)
+// ===== 本机 IP 探测 =====
+// PS4 上 getifaddrs 经常枚举不到可用 IPv4（真机实测：探测失败导致二维码里写进了兜底
+// 占位地址 192.168.1.100，手机扫码后连不上）。因此改成三级策略：
+//   1) UDP 出口探测：对 53 端口 connect（UDP 不真发包），getsockname 读内核选定的源地址；
+//   2) getifaddrs 枚举（保留原逻辑）作为兜底；
+//   3) 两者都失败才用 config.h 的占位地址，并且屏幕上会明示「探测失败」。
+static bool probe_ip_udp(char *out, size_t cap)
+{
+    int fd = socket(AF_INET, SOCK_DGRAM, 0);
+    if (fd < 0) return false;
+    bool ok = false;
+    struct sockaddr_in dst;
+    memset(&dst, 0, sizeof(dst));
+    dst.sin_family = AF_INET;
+    dst.sin_port = htons(53);
+    if (inet_pton(AF_INET, "8.8.8.8", &dst.sin_addr) == 1) {
+        if (connect(fd, (struct sockaddr *)&dst, sizeof(dst)) == 0) {
+            struct sockaddr_in src;
+            socklen_t sl = sizeof(src);
+            memset(&src, 0, sizeof(src));
+            if (getsockname(fd, (struct sockaddr *)&src, &sl) == 0) {
+                uint32_t a = ntohl(src.sin_addr.s_addr);
+                if (a != 0 && a != 0x7F000001 && (a >> 24) != 169) {
+                    if (inet_ntop(AF_INET, &src.sin_addr, out, cap)) ok = true;
+                }
+            }
+        }
+    }
+    close(fd);
+    return ok;
+}
+
+static bool probe_ip_ifaddrs(char *out, size_t cap)
 {
     struct ifaddrs *ifas = NULL;
     if (getifaddrs(&ifas) != 0 || !ifas) {
         boot_log("[ip] getifaddrs fail errno=%d\n", errno);
-        snprintf(g_qr_url, sizeof(g_qr_url), "%s", DL_QR_TEXT);
-        return;
+        return false;
     }
     const char *fallback = "";
     for (struct ifaddrs *ifa = ifas; ifa; ifa = ifa->ifa_next) {
@@ -88,18 +117,55 @@ static void detect_local_ip(void)
         bool priv = (b1 == 10) ||
                     (b1 == 172 && b2 >= 16 && b2 <= 31) ||
                     (b1 == 192 && b2 == 168);
-        if (priv) { snprintf(g_local_ip, sizeof(g_local_ip), "%s", buf); break; }
+        if (priv) { snprintf(out, cap, "%s", buf); freeifaddrs(ifas); return true; }
         if (!fallback[0]) fallback = buf;
     }
     freeifaddrs(ifas);
-    if (!g_local_ip[0] && fallback[0]) snprintf(g_local_ip, sizeof(g_local_ip), "%s", fallback);
-    if (g_local_ip[0]) {
+    if (fallback[0]) { snprintf(out, cap, "%s", fallback); return true; }
+    return false;
+}
+
+// 单次探测（不重试、不 sleep），供启动期和运行期周期刷新共用。
+// 返回 true 表示拿到了地址；地址变化时同步更新 g_qr_url。
+static bool probe_local_ip_once(void)
+{
+    char addr[32] = {0};
+    if (!probe_ip_udp(addr, sizeof(addr)) && !probe_ip_ifaddrs(addr, sizeof(addr))) {
+        return false;
+    }
+    if (strcmp(addr, g_local_ip) != 0) {
+        snprintf(g_local_ip, sizeof(g_local_ip), "%s", addr);
         snprintf(g_qr_url, sizeof(g_qr_url), "http://%s:%d/", g_local_ip, LISTEN_PORT);
         boot_log("[ip] local=%s qr=%s\n", g_local_ip, g_qr_url);
-    } else {
-        snprintf(g_qr_url, sizeof(g_qr_url), "%s", DL_QR_TEXT);
-        boot_log("[ip] no local addr, fallback=%s\n", DL_QR_TEXT);
     }
+    return true;
+}
+
+// 启动期探测：网络栈可能还没就绪，最多重试 10 次（约 3 秒）。
+static void detect_local_ip(void)
+{
+    for (int i = 0; i < 10; ++i) {
+        if (probe_local_ip_once()) return;
+        usleep(300 * 1000);
+    }
+    snprintf(g_qr_url, sizeof(g_qr_url), "%s", DL_QR_TEXT);
+    boot_log("[ip] detect failed, fallback=%s\n", DL_QR_TEXT);
+}
+
+// 按当前 g_qr_url 重新生成二维码；IP 变化时调用即可热更新码面。
+static bool qr_build(void)
+{
+    memset(qr, 0, sizeof(qr));
+    memset(tmp, 0, sizeof(tmp));
+    bool ok = qrcodegen_encodeText(g_qr_url, tmp, qr,
+            qrcodegen_Ecc_MEDIUM, 1, QR_MAX_VER, qrcodegen_Mask_AUTO, true);
+    if (ok) {
+        qr_size = qrcodegen_getSize(qr);
+    } else {
+        qr_size = 0;
+    }
+    boot_log("[qr] build ok=%d url=%s size=%d\n", (int)ok, g_qr_url, qr_size);
+    return ok;
 }
 
 // 右侧文字区起始 x。
@@ -284,6 +350,14 @@ static void draw_qr(void)
 
     text_line(faceSmall, x0, y0 + qr_size * module + 28, gray,
         T("手机扫码进入下载器网页", "Scan to open downloader page"));
+
+    // 地址以文字形式显示在二维码下方：扫码打不开时可直接手输核对，也便于确认探测是否正确。
+    if (g_local_ip[0]) {
+        text_line(faceSmall, x0, y0 + qr_size * module + 72, dark, g_qr_url);
+    } else {
+        text_line(faceSmall, x0, y0 + qr_size * module + 72, gold,
+            T("未取到本机 IP，请在 PS4 设置→网络 查看后手输", "No local IP; check PS4 network settings"));
+    }
 }
 
 static void fmt_size_local(size_t n, char *out, int cap)
@@ -522,14 +596,7 @@ bool ui_init(void)
     }
 #endif
 
-    memset(qr, 0, sizeof(qr));
-    memset(tmp, 0, sizeof(tmp));
-    bool ok = qrcodegen_encodeText(g_qr_url, tmp, qr,
-            qrcodegen_Ecc_MEDIUM, 1, QR_MAX_VER, qrcodegen_Mask_AUTO, true);
-    boot_log("[boot] qr encode ok=%d\n", (int)ok);
-    if (!ok) { fprintf(stderr, "qr encode fail\n"); return false; }
-    qr_size = qrcodegen_getSize(qr);
-    boot_log("[boot] qr size=%d\n", qr_size);
+    if (!qr_build()) { fprintf(stderr, "qr encode fail\n"); return false; }
 
     g_agreed = agreed_file_exists();
     g_lang = load_lang();
@@ -566,6 +633,15 @@ void ui_loop(void)
     boot_log("[loop] enter\n");
     for (;;) {
         bool trace = frame < 3;
+        // 每约 5 秒重探一次本机 IP（60fps 下 300 帧）：PS4 重连网络换了地址时，
+        // 二维码跟着刷新，避免码里留着旧地址导致手机怎么都打不开。
+        if (frame > 0 && (frame % 300) == 0) {
+            char before[80];
+            snprintf(before, sizeof(before), "%s", g_qr_url);
+            if (probe_local_ip_once() && strcmp(before, g_qr_url) != 0) {
+                qr_build();
+            }
+        }
         if (trace) boot_log("[loop] frame=%d draw begin\n", frame);
         if (!g_agreed) {
             poll_consent();

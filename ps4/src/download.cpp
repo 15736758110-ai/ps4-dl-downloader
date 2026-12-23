@@ -20,7 +20,7 @@
 #include <orbis/Ssl.h>
 #include <orbis/Sysmodule.h>
 #include <orbis/libkernel.h>
-#include <polarssl/sha256.h>
+#include "sha256.h"
 
 // 并发分片路数：真机已验证双连接模型；更多连接未上机实测，先固定 config.h 配置值。
 #define LANE_COUNT     DL_LANE_COUNT
@@ -812,7 +812,7 @@ static int download_parallel(task_t *t, const char *part_path, const char *url,
     for (int i = 0; i < LANE_COUNT; ++i) {
         arg[i].lane = &l[i]; arg[i].fd = fd;
         arg[i].task_id = t->id; arg[i].total = (size_t)total; arg[i].shared_done = &shared_done;
-        int crc = scePthreadCreate(&th[i], &attr, (void *)lane_rw_thread, &arg[i], "laneRW");
+        int crc = scePthreadCreate(&th[i], &attr, lane_rw_thread, &arg[i], "laneRW");
         dl_logf("  parallel create[%d]_rc=0x%X\n", i, crc);
         if (crc != 0) { close(fd); snprintf(err, errcap, "lane_thread_err=%d", i); return -1; }
     }
@@ -1237,13 +1237,13 @@ void download_start(void)
     scePthreadAttrSetdetachstate(&attr, ORBIS_PTHREAD_CREATE_JOINABLE);
     scePthreadAttrSetstacksize(&attr, WORKER_STACK);
     for (int i = 0; i < DL_WORKERS; ++i) {
-        int crc = scePthreadCreate(&th[i], &attr, (void *)worker_thread, (void *)(intptr_t)i, "dlworker");
+        int crc = scePthreadCreate(&th[i], &attr, worker_thread, (void *)(intptr_t)i, "dlworker");
         dl_logf("=== download_start worker[%d] rc=0x%X ===\n", i, crc);
         // 线程起不来不致命，主循环仍可排队。
     }
     // 后台哈希线程：补算已完成任务的 SHA-256 回填，不占下载线程。
     OrbisPthread hth;
-    int hcrc = scePthreadCreate(&hth, &attr, (void *)hash_thread, NULL, "dlhash");
+    int hcrc = scePthreadCreate(&hth, &attr, hash_thread, NULL, "dlhash");
     dl_logf("=== download_start hash_thread rc=0x%X ===\n", hcrc);
     scePthreadAttrDestroy(&attr);
 }

@@ -1,12 +1,12 @@
 # Package metadata.
 TITLE       := PS4 下载器
-VERSION     := 2.12
+VERSION     := 2.13
 TITLE_ID    := DLPR00072
 CONTENT_ID  := IV0000-DLPR00072_00-DLPROBE000720000
 
 # Libraries linked into the ELF.
 # 原生 SceNet/SceSsl/SceHttp/SceSysmodule + VideoOut + C++ 运行库 + polarssl(SHA-256) + FreeType(中文) + ScePad(手柄)。
-LIBS        := -lc -lkernel -lc++ -lSceVideoOut -lSceNet -lSceSsl -lSceHttp -lSceSysmodule -lpolarssl -lSceFreeType -lScePad -lSceUserService
+LIBS        := -lc -lkernel -lc++ -lSceVideoOut -lSceNet -lSceSsl -lSceHttp -lSceSysmodule -lSceFreeType -lScePad -lSceUserService
 
 # 开启 FreeType 字体渲染（中文说明书界面）。
 EXTRAFLAGS  := -DGRAPHICS_USES_FONT
